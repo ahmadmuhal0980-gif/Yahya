@@ -1,0 +1,668 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny — never allow public read/write)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerified() && request.auth.token.email == 'yahyahardware2025@gmail.com';
+    }
+
+    function callerDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasActiveRole(allowedRoles) {
+      return isVerified()
+        && exists(callerDocPath())
+        && get(callerDocPath()).data.active == true
+        && get(callerDocPath()).data.role in allowedRoles;
+    }
+
+    // Two active staff roles: Owner (full access) & Representative (operations without P&L/overheads)
+    // Legacy 'manager' and 'cashier' remain mapped to Representative for safe zero-downtime migration.
+    function isOwner() {
+      return isBootstrappedOwner() || hasActiveRole(['owner']);
+    }
+
+    function isRepresentative() {
+      return hasActiveRole(['representative', 'manager', 'cashier']);
+    }
+
+    function isStaff() {
+      return isOwner() || isRepresentative();
+    }
+
+    function settingsDocPath() {
+      return /databases/$(database)/documents/app_settings/yahya_main;
+    }
+
+    function repPerm(permKey) {
+      return !exists(settingsDocPath())
+        || (
+          get(settingsDocPath()).data.keys().hasAll(['representativePermissions'])
+          && get(settingsDocPath()).data.representativePermissions[permKey] == true
+        );
+    }
+
+    function invSettingEnabled(settingKey) {
+      return !exists(settingsDocPath())
+        || (
+          get(settingsDocPath()).data.keys().hasAll(['inventory'])
+          && get(settingsDocPath()).data.inventory[settingKey] == true
+        );
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.role in ['owner', 'representative', 'pending', 'manager', 'cashier']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParty(data, partyId) {
+      return data.keys().hasAll(['partyId', 'hubId', 'name', 'urduName', 'type', 'phone', 'city', 'openingBalance', 'currentBalance', 'creditLimit', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['partyId', 'hubId', 'name', 'urduName', 'type', 'phone', 'city', 'openingBalance', 'currentBalance', 'creditLimit', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.partyId)
+        && data.partyId == partyId
+        && data.hubId == 'yahya_main'
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.urduName is string && data.urduName.size() <= 100
+        && data.type in ['customer', 'vendor', 'both']
+        && data.phone is string && data.phone.size() <= 30
+        && data.city is string && data.city.size() <= 60
+        && data.openingBalance is number
+        && data.currentBalance is number
+        && data.creditLimit is number && data.creditLimit >= 0
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll(['productId', 'hubId', 'sku', 'name', 'urduAlias', 'category', 'unit', 'primaryVendorId', 'salePrice', 'stockQty', 'reorderLevel', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'hubId', 'sku', 'name', 'urduAlias', 'category', 'unit', 'primaryVendorId', 'salePrice', 'stockQty', 'reorderLevel', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.productId)
+        && data.productId == productId
+        && data.hubId == 'yahya_main'
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.urduAlias is string && data.urduAlias.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24
+        && data.primaryVendorId is string && data.primaryVendorId.size() <= 128
+        && data.salePrice is number && data.salePrice >= 0
+        && data.stockQty is number
+        && data.reorderLevel is number && data.reorderLevel >= 0
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductCost(data, productId) {
+      return data.keys().hasAll(['productId', 'hubId', 'purchasePrice', 'lastPurchaseDate', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'hubId', 'purchasePrice', 'lastPurchaseDate', 'updatedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.productId)
+        && data.productId == productId
+        && data.hubId == 'yahya_main'
+        && data.purchasePrice is number && data.purchasePrice >= 0
+        && data.lastPurchaseDate is string && data.lastPurchaseDate.size() <= 10
+        && isValidId(data.updatedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoiceItem(item) {
+      return item is map
+        && item.keys().hasAll(['productId', 'sku', 'name', 'qty', 'unit', 'unitPrice', 'costAtSale', 'lineTotal'])
+        && item.keys().hasOnly(['productId', 'sku', 'name', 'qty', 'unit', 'unitPrice', 'costAtSale', 'lineTotal'])
+        && isValidId(item.productId)
+        && item.sku is string && item.sku.size() >= 1 && item.sku.size() <= 40
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 120
+        && item.qty is number && item.qty > 0
+        && item.unit is string && item.unit.size() >= 1 && item.unit.size() <= 24
+        && item.unitPrice is number && item.unitPrice >= 0
+        && item.costAtSale is number && item.costAtSale >= 0
+        && item.lineTotal is number && item.lineTotal >= 0
+        && item.lineTotal >= (item.qty * item.unitPrice - 0.02)
+        && item.lineTotal <= (item.qty * item.unitPrice + 0.02);
+    }
+
+    function isValidInvoice(data, invoiceId) {
+      return data.keys().hasAll(['invoiceId', 'hubId', 'invoiceNo', 'offlineTag', 'type', 'partyId', 'partyName', 'date', 'items', 'subtotal', 'discount', 'netTotal', 'amountPaid', 'paymentMethod', 'notes', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['invoiceId', 'hubId', 'invoiceNo', 'offlineTag', 'type', 'partyId', 'partyName', 'date', 'items', 'subtotal', 'discount', 'netTotal', 'amountPaid', 'paymentMethod', 'notes', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && isValidId(data.invoiceId)
+        && data.invoiceId == invoiceId
+        && data.hubId == 'yahya_main'
+        && data.invoiceNo is string && data.invoiceNo.size() >= 1 && data.invoiceNo.size() <= 40
+        && data.offlineTag is string && data.offlineTag.size() <= 40
+        && data.type in ['SALE', 'PURCHASE', 'RETURN']
+        && isValidId(data.partyId)
+        && data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 100
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 30
+        && isValidInvoiceItem(data.items[0])
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discount is number && data.discount >= 0 && data.discount <= data.subtotal
+        && data.netTotal is number && data.netTotal >= 0
+        && data.netTotal >= (data.subtotal - data.discount - 0.02)
+        && data.netTotal <= (data.subtotal - data.discount + 0.02)
+        && data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= data.netTotal
+        && data.paymentMethod in ['Cash', 'Bank/JazzCash', 'Credit']
+        && data.notes is string && data.notes.size() <= 300
+        && data.status in ['active', 'voided']
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLedgerEntry(data, entryId) {
+      return data.keys().hasAll(['entryId', 'hubId', 'partyId', 'partyName', 'invoiceId', 'invoiceNo', 'entryType', 'date', 'debit', 'credit', 'paymentMethod', 'notes', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['entryId', 'hubId', 'partyId', 'partyName', 'invoiceId', 'invoiceNo', 'entryType', 'date', 'debit', 'credit', 'paymentMethod', 'notes', 'createdBy', 'createdAt'])
+        && isValidId(data.entryId)
+        && data.entryId == entryId
+        && data.hubId == 'yahya_main'
+        && isValidId(data.partyId)
+        && data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 100
+        && data.invoiceId is string && data.invoiceId.size() <= 128
+        && data.invoiceNo is string && data.invoiceNo.size() <= 40
+        && data.entryType in ['INVOICE_SALE', 'INVOICE_PURCHASE', 'INVOICE_RETURN', 'PAYMENT_RECEIVED', 'PAYMENT_MADE', 'OPENING']
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.debit is number && data.debit >= 0
+        && data.credit is number && data.credit >= 0
+        && !(data.debit > 0 && data.credit > 0)
+        && data.paymentMethod in ['Cash', 'Bank/JazzCash', 'Credit', 'Adjustment']
+        && data.notes is string && data.notes.size() <= 300
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidExpense(data, expenseId) {
+      return data.keys().hasAll(['expenseId', 'hubId', 'category', 'amount', 'date', 'paymentMethod', 'notes', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['expenseId', 'hubId', 'category', 'amount', 'date', 'paymentMethod', 'notes', 'createdBy', 'createdAt'])
+        && isValidId(data.expenseId)
+        && data.expenseId == expenseId
+        && data.hubId == 'yahya_main'
+        && data.category in ['Shop Rent', 'Electricity', 'Freight/Bilty', 'Factory Labour', 'Maintenance', 'Other']
+        && data.amount is number && data.amount > 0
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.paymentMethod in ['Cash', 'Bank/JazzCash']
+        && data.notes is string && data.notes.size() <= 300
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStockAdjustment(data, adjustmentId) {
+      return data.keys().hasAll(['adjustmentId', 'hubId', 'productId', 'sku', 'productName', 'date', 'systemQtyBefore', 'physicalQty', 'difference', 'stockQtyAfter', 'reason', 'notes', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['adjustmentId', 'hubId', 'productId', 'sku', 'productName', 'date', 'systemQtyBefore', 'physicalQty', 'difference', 'stockQtyAfter', 'reason', 'notes', 'createdBy', 'createdAt'])
+        && isValidId(data.adjustmentId)
+        && data.adjustmentId == adjustmentId
+        && data.hubId == 'yahya_main'
+        && isValidId(data.productId)
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.systemQtyBefore is number
+        && data.physicalQty is number && data.physicalQty >= 0
+        && data.difference is number
+        && data.difference >= (data.physicalQty - data.systemQtyBefore - 0.01)
+        && data.difference <= (data.physicalQty - data.systemQtyBefore + 0.01)
+        && data.difference != 0
+        && data.stockQtyAfter is number && data.stockQtyAfter >= 0
+        && data.stockQtyAfter >= (data.physicalQty - 0.01)
+        && data.stockQtyAfter <= (data.physicalQty + 0.01)
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 80
+        && data.notes is string && data.notes.size() <= 300
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAppAppearance(app) {
+      return app is map
+        && app.keys().hasAll(['theme', 'accentColor', 'cardAppearance', 'density', 'showCharts', 'salesChartPeriod', 'profitChartPeriod', 'visibleCards'])
+        && app.keys().hasOnly(['theme', 'accentColor', 'cardAppearance', 'density', 'showCharts', 'salesChartPeriod', 'profitChartPeriod', 'visibleCards'])
+        && app.theme in ['light', 'dark', 'system']
+        && app.accentColor in ['royal_blue', 'teal', 'emerald', 'violet', 'orange', 'amber']
+        && app.cardAppearance in ['bordered', 'elevated', 'soft']
+        && app.density in ['comfortable', 'compact']
+        && app.showCharts is bool
+        && app.salesChartPeriod in ['daily', 'weekly', 'monthly']
+        && app.profitChartPeriod in ['daily', 'weekly', 'monthly']
+        && app.visibleCards is map
+        && app.visibleCards.keys().hasAll(['todaysSales', 'customerReceivables', 'vendorPayables', 'lowStockAndSync', 'recentInvoices', 'reorderWatchlist', 'salesChart', 'profitChart'])
+        && app.visibleCards.keys().hasOnly(['todaysSales', 'customerReceivables', 'vendorPayables', 'lowStockAndSync', 'recentInvoices', 'reorderWatchlist', 'salesChart', 'profitChart'])
+        && app.visibleCards.todaysSales is bool
+        && app.visibleCards.customerReceivables is bool
+        && app.visibleCards.vendorPayables is bool
+        && app.visibleCards.lowStockAndSync is bool
+        && app.visibleCards.recentInvoices is bool
+        && app.visibleCards.reorderWatchlist is bool
+        && app.visibleCards.salesChart is bool
+        && app.visibleCards.profitChart is bool;
+    }
+
+    function isValidAppRegional(reg) {
+      return reg is map
+        && reg.keys().hasAll(['language', 'currencyCode', 'currencySymbol', 'useThousandGrouping', 'decimalPlaces', 'dateFormat', 'timeFormat', 'timezone'])
+        && reg.keys().hasOnly(['language', 'currencyCode', 'currencySymbol', 'useThousandGrouping', 'decimalPlaces', 'dateFormat', 'timeFormat', 'timezone'])
+        && reg.language in ['en', 'ur']
+        && reg.currencyCode == 'PKR'
+        && reg.currencySymbol is string && reg.currencySymbol.size() >= 1 && reg.currencySymbol.size() <= 8
+        && reg.useThousandGrouping is bool
+        && reg.decimalPlaces in [0, 2]
+        && reg.dateFormat in ['DD-MM-YYYY', 'YYYY-MM-DD', 'DD/MM/YYYY']
+        && reg.timeFormat in ['12h', '24h']
+        && reg.timezone is string && reg.timezone.size() >= 1 && reg.timezone.size() <= 60;
+    }
+
+    function isValidAppInvoice(inv) {
+      return inv is map
+        && inv.keys().hasAll(['businessName', 'shopAddress', 'businessPhone', 'logoUrl', 'footerMessage', 'salePrefix', 'purchasePrefix', 'returnPrefix', 'defaultPrintLayout', 'defaultPaymentMethod', 'defaultNotes', 'optionalFields'])
+        && inv.keys().hasOnly(['businessName', 'shopAddress', 'businessPhone', 'logoUrl', 'footerMessage', 'salePrefix', 'purchasePrefix', 'returnPrefix', 'defaultPrintLayout', 'defaultPaymentMethod', 'defaultNotes', 'optionalFields'])
+        && inv.businessName is string && inv.businessName.size() >= 1 && inv.businessName.size() <= 120
+        && inv.shopAddress is string && inv.shopAddress.size() <= 180
+        && inv.businessPhone is string && inv.businessPhone.size() <= 40
+        && inv.logoUrl is string && inv.logoUrl.size() <= 16000
+        && (inv.logoUrl == '' || (inv.logoUrl.size() >= 12 && inv.logoUrl.size() <= 400 && inv.logoUrl.matches('^https://[a-zA-Z0-9._~:/?#@!$&()*+,;=%-]+$')) || (inv.logoUrl.size() >= 38 && inv.logoUrl.matches('^data:image/(png|jpeg|jpg|webp);base64,[a-zA-Z0-9+/=]+$')))
+        && inv.footerMessage is string && inv.footerMessage.size() <= 200
+        && inv.salePrefix is string && inv.salePrefix.size() >= 2 && inv.salePrefix.size() <= 10
+        && inv.purchasePrefix is string && inv.purchasePrefix.size() >= 2 && inv.purchasePrefix.size() <= 10
+        && inv.returnPrefix is string && inv.returnPrefix.size() >= 2 && inv.returnPrefix.size() <= 10
+        && inv.defaultPrintLayout in ['a4', 'thermal']
+        && inv.defaultPaymentMethod in ['Cash', 'Bank/JazzCash', 'Credit']
+        && inv.defaultNotes is string && inv.defaultNotes.size() <= 240
+        && inv.optionalFields is map
+        && inv.optionalFields.keys().hasAll(['showPartyPhone', 'showPartyCity', 'showStaffName', 'showItemSku', 'showDiscountLine', 'showKhataBalance', 'showNotes', 'showSignatureFooter'])
+        && inv.optionalFields.keys().hasOnly(['showPartyPhone', 'showPartyCity', 'showStaffName', 'showItemSku', 'showDiscountLine', 'showKhataBalance', 'showNotes', 'showSignatureFooter'])
+        && inv.optionalFields.showPartyPhone is bool
+        && inv.optionalFields.showPartyCity is bool
+        && inv.optionalFields.showStaffName is bool
+        && inv.optionalFields.showItemSku is bool
+        && inv.optionalFields.showDiscountLine is bool
+        && inv.optionalFields.showKhataBalance is bool
+        && inv.optionalFields.showNotes is bool
+        && inv.optionalFields.showSignatureFooter is bool;
+    }
+
+    function isValidAppInventory(inv) {
+      return inv is map
+        && inv.keys().hasAll(['defaultReorderLevel', 'enableLowStockAlerts', 'defaultUnit', 'enableStockWarnings', 'allowNegativeStockSales', 'enablePhysicalStockAdjustment', 'showInventoryValueOnDashboard', 'showItemWiseStockQty'])
+        && inv.keys().hasOnly(['defaultReorderLevel', 'enableLowStockAlerts', 'defaultUnit', 'enableStockWarnings', 'allowNegativeStockSales', 'enablePhysicalStockAdjustment', 'showInventoryValueOnDashboard', 'showItemWiseStockQty'])
+        && inv.defaultReorderLevel is number && inv.defaultReorderLevel >= 0 && inv.defaultReorderLevel <= 100000
+        && inv.enableLowStockAlerts is bool
+        && inv.defaultUnit in ['pcs', 'box', 'set', 'dozen', 'kg']
+        && inv.enableStockWarnings is bool
+        && inv.allowNegativeStockSales is bool
+        && inv.enablePhysicalStockAdjustment is bool
+        && inv.showInventoryValueOnDashboard is bool
+        && inv.showItemWiseStockQty is bool;
+    }
+
+    function isValidAppRepPerms(perms) {
+      return perms is map
+        && perms.keys().hasAll(['createSalesInvoices', 'createPurchaseEntries', 'manageProducts', 'viewInventory', 'createCustomerPayments', 'createVendorPayments', 'editPermittedTransactions', 'viewLedgers'])
+        && perms.keys().hasOnly(['createSalesInvoices', 'createPurchaseEntries', 'manageProducts', 'viewInventory', 'createCustomerPayments', 'createVendorPayments', 'editPermittedTransactions', 'viewLedgers'])
+        && perms.createSalesInvoices is bool
+        && perms.createPurchaseEntries is bool
+        && perms.manageProducts is bool
+        && perms.viewInventory is bool
+        && perms.createCustomerPayments is bool
+        && perms.createVendorPayments is bool
+        && perms.editPermittedTransactions is bool
+        && perms.viewLedgers is bool;
+    }
+
+    function isValidAppPreferences(prefs) {
+      return prefs is map
+        && prefs.keys().hasAll(['confirmBeforeDelete', 'confirmBeforeVoidInvoice', 'confirmBeforeStockAdjustment', 'showSuccessMessages', 'enableSoundNotifications', 'enableLowStockNotifications'])
+        && prefs.keys().hasOnly(['confirmBeforeDelete', 'confirmBeforeVoidInvoice', 'confirmBeforeStockAdjustment', 'showSuccessMessages', 'enableSoundNotifications', 'enableLowStockNotifications'])
+        && prefs.confirmBeforeDelete is bool
+        && prefs.confirmBeforeVoidInvoice is bool
+        && prefs.confirmBeforeStockAdjustment is bool
+        && prefs.showSuccessMessages is bool
+        && prefs.enableSoundNotifications is bool
+        && prefs.enableLowStockNotifications is bool;
+    }
+
+    function isValidAppSettings(data, settingsId) {
+      return settingsId == 'yahya_main'
+        && data.keys().hasAll(['settingsId', 'hubId', 'appearance', 'regional', 'invoice', 'inventory', 'representativePermissions', 'preferences', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['settingsId', 'hubId', 'appearance', 'regional', 'invoice', 'inventory', 'representativePermissions', 'preferences', 'updatedBy', 'updatedAt'])
+        && data.settingsId == 'yahya_main'
+        && data.hubId == 'yahya_main'
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp
+        && isValidAppAppearance(data.appearance)
+        && isValidAppRegional(data.regional)
+        && isValidAppInvoice(data.invoice)
+        && isValidAppInventory(data.inventory)
+        && isValidAppRepPerms(data.representativePermissions)
+        && isValidAppPreferences(data.preferences);
+    }
+
+    function isValidStaffSession(data, sessionId) {
+      return data.keys().hasAll(['sessionId', 'hubId', 'uid', 'userName', 'userEmail', 'role', 'loginDate', 'deviceLabel', 'status', 'loginAt', 'lastSeenAt', 'logoutAt'])
+        && data.keys().hasOnly(['sessionId', 'hubId', 'uid', 'userName', 'userEmail', 'role', 'loginDate', 'deviceLabel', 'status', 'loginAt', 'lastSeenAt', 'logoutAt'])
+        && isValidId(data.sessionId)
+        && data.sessionId == sessionId
+        && data.hubId == 'yahya_main'
+        && isValidId(data.uid)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80
+        && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 120
+        && data.role in ['owner', 'representative', 'manager', 'cashier']
+        && data.loginDate is string && data.loginDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 120
+        && data.status in ['active', 'ended']
+        && data.loginAt is timestamp
+        && data.lastSeenAt is timestamp
+        && (data.logoutAt == null || data.logoutAt is timestamp);
+    }
+
+    // 4. Collection Rules
+
+    // Connection test doc (signed-in health probe only)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Users & Staff RBAC (Owner manages approvals & role assignments)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isOwner());
+      allow list: if isBootstrappedOwner() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isBootstrappedOwner() && incoming().role == 'owner' && incoming().active == true)
+          || (request.auth.uid == userId && incoming().role == 'pending' && incoming().active == false && incoming().email == request.auth.token.email)
+        );
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'name', 'updatedAt']))
+          || (request.auth.uid == userId && incoming().role == existing().role && incoming().active == existing().active && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isOwner() && request.auth.uid != userId;
+    }
+
+    // Parties (Customer & Vendor Records — protected from pending/unauthenticated users)
+    match /parties/{partyId} {
+      allow get: if isValidId(partyId) && isStaff() && (resource == null || resource.data.hubId == 'yahya_main') && (isOwner() || repPerm('viewLedgers') || repPerm('createSalesInvoices') || repPerm('createPurchaseEntries'));
+      allow list: if isStaff() && resource.data.hubId == 'yahya_main' && (isOwner() || repPerm('viewLedgers') || repPerm('createSalesInvoices') || repPerm('createPurchaseEntries'));
+      allow create: if isStaff()
+        && (isOwner() || repPerm('createSalesInvoices') || repPerm('createPurchaseEntries') || repPerm('editPermittedTransactions'))
+        && isValidId(partyId)
+        && isValidParty(incoming(), partyId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidId(partyId)
+        && isValidParty(incoming(), partyId)
+        && incoming().partyId == existing().partyId
+        && incoming().hubId == existing().hubId
+        && incoming().openingBalance == existing().openingBalance
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'urduName', 'type', 'phone', 'city', 'currentBalance', 'creditLimit', 'updatedAt'])
+        && (
+          isOwner()
+          || (
+            repPerm('editPermittedTransactions')
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentBalance', 'updatedAt'])
+            && (repPerm('createSalesInvoices') || repPerm('createPurchaseEntries') || repPerm('createCustomerPayments') || repPerm('createVendorPayments'))
+          )
+        );
+      allow delete: if isValidId(partyId) && isOwner();
+    }
+
+    // Products (Inventory SKUs & Sale Prices — Owner & Representative)
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isStaff() && (resource == null || resource.data.hubId == 'yahya_main') && (isOwner() || repPerm('viewInventory') || repPerm('manageProducts') || repPerm('createSalesInvoices') || repPerm('createPurchaseEntries'));
+      allow list: if isStaff() && resource.data.hubId == 'yahya_main' && (isOwner() || repPerm('viewInventory') || repPerm('manageProducts') || repPerm('createSalesInvoices') || repPerm('createPurchaseEntries'));
+      allow create: if isStaff()
+        && (isOwner() || repPerm('manageProducts'))
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().productId == existing().productId
+        && incoming().hubId == existing().hubId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'urduAlias', 'category', 'unit', 'primaryVendorId', 'salePrice', 'stockQty', 'reorderLevel', 'updatedAt'])
+        && (
+          isOwner()
+          || (
+            repPerm('manageProducts')
+            && (repPerm('editPermittedTransactions') || incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'urduAlias', 'category', 'unit', 'primaryVendorId', 'salePrice', 'reorderLevel', 'updatedAt']))
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt'])
+            && (repPerm('createSalesInvoices') || repPerm('createPurchaseEntries') || invSettingEnabled('enablePhysicalStockAdjustment'))
+          )
+        );
+      allow delete: if isValidId(productId) && isOwner();
+    }
+
+    // Weighted Average Product Costs (Updated atomically on Purchase Bills; deletion Owner-only)
+    match /product_costs/{productId} {
+      allow get: if isValidId(productId) && isStaff() && (resource == null || resource.data.hubId == 'yahya_main');
+      allow list: if isStaff() && resource.data.hubId == 'yahya_main';
+      allow create: if isStaff()
+        && (isOwner() || repPerm('manageProducts') || repPerm('createPurchaseEntries'))
+        && isValidId(productId)
+        && isValidProductCost(incoming(), productId)
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/products/$(productId));
+      allow update: if isStaff()
+        && (isOwner() || repPerm('createPurchaseEntries'))
+        && isValidId(productId)
+        && isValidProductCost(incoming(), productId)
+        && incoming().productId == existing().productId
+        && incoming().hubId == existing().hubId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['purchasePrice', 'lastPurchaseDate', 'updatedBy', 'updatedAt']);
+      allow delete: if isValidId(productId) && isOwner();
+    }
+
+    // Atomic Invoices (Sales, Purchases & Returns — Voiding/Deletion strictly Owner-only)
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && isStaff() && (resource == null || resource.data.hubId == 'yahya_main') && (isOwner() || repPerm('createSalesInvoices') || repPerm('createPurchaseEntries') || repPerm('viewLedgers'));
+      allow list: if isStaff() && resource.data.hubId == 'yahya_main' && (isOwner() || repPerm('createSalesInvoices') || repPerm('createPurchaseEntries') || repPerm('viewLedgers'));
+      allow create: if isStaff()
+        && (
+          isOwner()
+          || (incoming().type == 'PURCHASE' && repPerm('createPurchaseEntries'))
+          || (incoming().type in ['SALE', 'RETURN'] && repPerm('createSalesInvoices'))
+        )
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming(), invoiceId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/parties/$(incoming().partyId));
+      allow update: if isOwner()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming(), invoiceId)
+        && existing().status != 'voided'
+        && incoming().invoiceId == existing().invoiceId
+        && incoming().hubId == existing().hubId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'amountPaid', 'paymentMethod', 'notes', 'items', 'updatedAt']);
+      allow delete: if isValidId(invoiceId) && isOwner();
+    }
+
+    // Double-Entry Ledger Entries (Append-only — updates forbidden, deletion Owner-only)
+    match /ledger_entries/{entryId} {
+      allow get: if isValidId(entryId) && isStaff() && (resource == null || resource.data.hubId == 'yahya_main') && (isOwner() || repPerm('viewLedgers'));
+      allow list: if isStaff() && resource.data.hubId == 'yahya_main' && (isOwner() || repPerm('viewLedgers'));
+      allow create: if isStaff()
+        && (
+          isOwner()
+          || (incoming().entryType in ['INVOICE_SALE', 'INVOICE_RETURN'] && repPerm('createSalesInvoices'))
+          || (incoming().entryType == 'INVOICE_PURCHASE' && repPerm('createPurchaseEntries'))
+          || (incoming().entryType == 'PAYMENT_RECEIVED' && repPerm('createCustomerPayments'))
+          || (incoming().entryType == 'PAYMENT_MADE' && (repPerm('createVendorPayments') || repPerm('createSalesInvoices')))
+          || (incoming().entryType == 'OPENING' && (repPerm('editPermittedTransactions') || repPerm('createSalesInvoices') || repPerm('createPurchaseEntries')))
+        )
+        && isValidId(entryId)
+        && isValidLedgerEntry(incoming(), entryId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/parties/$(incoming().partyId));
+      allow update: if false;
+      allow delete: if isValidId(entryId) && isOwner();
+    }
+
+    // Shop & Factory Operating Expenses & P&L Overheads (Strictly Owner-Only)
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isOwner() && (resource == null || resource.data.hubId == 'yahya_main');
+      allow list: if isOwner() && resource.data.hubId == 'yahya_main';
+      allow create: if isOwner()
+        && isValidId(expenseId)
+        && isValidExpense(incoming(), expenseId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isOwner()
+        && isValidId(expenseId)
+        && isValidExpense(incoming(), expenseId)
+        && incoming().expenseId == existing().expenseId
+        && incoming().hubId == existing().hubId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'amount', 'date', 'paymentMethod', 'notes']);
+      allow delete: if isValidId(expenseId) && isOwner();
+    }
+
+    // Permanent Physical Stock Count & Stock Adjustment History (Append-only — updates & deletes strictly forbidden)
+    match /stock_adjustments/{adjustmentId} {
+      allow get: if isValidId(adjustmentId) && isStaff() && (resource == null || resource.data.hubId == 'yahya_main') && (isOwner() || repPerm('viewInventory'));
+      allow list: if isStaff() && resource.data.hubId == 'yahya_main' && (isOwner() || repPerm('viewInventory'));
+      allow create: if isStaff()
+        && (isOwner() || invSettingEnabled('enablePhysicalStockAdjustment'))
+        && isValidId(adjustmentId)
+        && isValidStockAdjustment(incoming(), adjustmentId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/products/$(incoming().productId));
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Application-Wide Settings & Preferences (Read by active staff for sync; Writes strictly Owner-Only)
+    match /app_settings/{settingsId} {
+      allow get: if isValidId(settingsId) && isStaff() && settingsId == 'yahya_main' && (resource == null || resource.data.hubId == 'yahya_main');
+      allow list: if isStaff() && resource.data.hubId == 'yahya_main';
+      allow create: if isOwner()
+        && isValidId(settingsId)
+        && isValidAppSettings(incoming(), settingsId)
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner()
+        && isValidId(settingsId)
+        && isValidAppSettings(incoming(), settingsId)
+        && incoming().settingsId == existing().settingsId
+        && incoming().hubId == existing().hubId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Individual Staff Login Sessions (Staff create/update own session; Listing strictly Owner-Only; Immutable audit trail)
+    match /staff_sessions/{sessionId} {
+      allow get: if isValidId(sessionId)
+        && isVerified()
+        && (isOwner() || (isStaff() && (resource == null || resource.data.uid == request.auth.uid)));
+      allow list: if isOwner() && resource.data.hubId == 'yahya_main';
+      allow create: if isStaff()
+        && isValidId(sessionId)
+        && isValidStaffSession(incoming(), sessionId)
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().loginAt == request.time
+        && incoming().lastSeenAt == request.time
+        && incoming().logoutAt == null;
+      allow update: if isStaff()
+        && isValidId(sessionId)
+        && isValidStaffSession(incoming(), sessionId)
+        && existing().status == 'active'
+        && incoming().sessionId == existing().sessionId
+        && incoming().hubId == existing().hubId
+        && incoming().uid == existing().uid
+        && incoming().userEmail == existing().userEmail
+        && incoming().role == existing().role
+        && incoming().loginDate == existing().loginDate
+        && incoming().loginAt == existing().loginAt
+        && incoming().lastSeenAt == request.time
+        && (
+          (
+            existing().uid == request.auth.uid
+            && incoming().status == 'active'
+            && incoming().logoutAt == null
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenAt', 'userName', 'deviceLabel'])
+          )
+          || (
+            (existing().uid == request.auth.uid || isOwner())
+            && incoming().status == 'ended'
+            && incoming().logoutAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastSeenAt', 'logoutAt'])
+          )
+        );
+      allow delete: if false;
+    }
+  }
+}

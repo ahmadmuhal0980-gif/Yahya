@@ -1,0 +1,6 @@
+{
+  "name": "Yahya Business Hub",
+  "description": "Offline-first POS, inventory, double-entry Khata ledgers, real-time P&L, and bilingual Urdu/English voice invoicing for shop and manufacturing operations.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
